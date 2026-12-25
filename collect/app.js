@@ -202,6 +202,24 @@ function consentScreen(review = false) {
   });
 }
 
+// ---- 送った記録 ----
+// 端末内の記録だけ（日時・セット数・枚数・方法）。写真は持たない。保存（download）は送信でないので残さない。
+const SENT_LABEL = { upload: '送った', share: '共有に渡した' };
+const historyOf = (from) => (Array.isArray(from.history) ? from.history : []);
+/** extra は同じ保存で書き換える値。記録できなくても送信や共有は済んでいるので、ログだけ残す。 */
+async function record(method, sets, photos, extra = {}) {
+  const next = Object.assign(copyState(), extra);
+  next.history = historyOf(next).concat({ at: new Date().toISOString(), sets, photos, method });
+  try { await commit(next); } catch (error) { warn('history', error); }
+}
+function historySection() {
+  const rows = historyOf(state).slice().reverse().map((item) => {
+    const at = new Date(item.at).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return `<li><time>${at}</time> <b>${SENT_LABEL[item.method]}</b> ${item.sets}セット・${item.photos}枚</li>`;
+  });
+  return rows.length ? `<h2>送った記録</h2><ul class="history">${rows.join('')}</ul>` : '';
+}
+
 // ---- 一覧 ----
 async function homeScreen() {
   const ready = state.places.filter(complete).length;
@@ -229,12 +247,14 @@ async function homeScreen() {
   show('page', `
     <header class="brand"><span>モノドケの写真あつめ</span><button class="quiet" id="about">説明を見る</button></header>
     <h1>撮った写真</h1>
+    <p class="mine">あなたの番号 <b id="myid">${state.id}</b></p>
     ${cards.join('') || '<p class="empty">まだ写真はありません。<br>片付けたい机や床を1つ選び、<b>片付ける前</b>に撮ってください。<br><b>同じ場所の「前」と「後」で1セット</b>です。</p>'}
     <div class="actions">
       <button class="${state.places.some((p) => !complete(p)) ? '' : 'primary'}" id="new">新しい場所を撮る</button>
       <button class="${ready ? 'primary' : ''}" id="send" ${ready ? '' : 'disabled'}>確認して送る（${ready}セット）</button>
     </div>
-    <p class="small">撮った写真は、このブラウザの中に保存されます。ブラウザのデータを削除すると消えます。</p>`);
+    ${historySection()}
+    <p class="small">撮った写真、番号、送った記録は、このブラウザの中だけに保存されます。サイトのデータを削除すると消えます。</p>`);
   on('#about', () => consentScreen(true));
   on('#new', () => guideScreen());
   on('#send', () => sendScreen());
@@ -763,9 +783,7 @@ async function sendScreen() {
       if (status === 200) {
         button.textContent = '送信済み';
         done();
-        const next = copyState();
-        next.sent = digest;
-        try { await commit(next); } catch (error) { warn('sent', error); }
+        await record('upload', places.length, count, { sent: digest });
         return;
       }
       console.warn(`[collect] upload: status ${status}`);
@@ -780,6 +798,7 @@ async function sendScreen() {
     try {
       await navigator.share({ files: [file] });
       result(`共有に渡しました。依頼者に届いたか確認してください。番号 ${state.id}`);
+      await record('share', places.length, count);
     } catch (error) {
       if (error.name === 'AbortError') return;
       warn('share', error);
