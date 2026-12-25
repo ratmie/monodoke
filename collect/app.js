@@ -138,7 +138,8 @@ function scene(kind) {
 }
 
 // ---- 同意 ----
-function consentScreen() {
+/** review は、同意した後に説明を読み返す時（チェックと開始の代わりに「もどる」）。 */
+function consentScreen(review = false) {
   show('page', `
     <h1 class="ask">AI学習のために、<br>片付け前後の写真を<br>提供いただけませんか</h1>
     <p>片付けで遊ぶアプリ「<a href="../" target="_blank" rel="noopener">モノドケ</a>」の開発に使います。</p>
@@ -182,8 +183,11 @@ function consentScreen() {
         : `<li>写真は、自分で確認して送るまで<b>端末の外に出ません</b>。</li>`}
       <li>送った後の削除の依頼は、<b>番号 ${state.id}</b> を添えて <a href="mailto:${CONTACT}">${CONTACT}</a> へ。番号は、送る前の確認画面と送った後にも表示されます。学習を終えたモデルからは、取り除けないことがあります。</li>
     </ul>
-    <label class="check"><input type="checkbox" id="agree"><span>上の内容に同意します</span></label>
-    <button class="primary" id="start" disabled>はじめる</button>`);
+    ${review
+      ? '<button class="primary" id="back">もどる</button>'
+      : `<label class="check"><input type="checkbox" id="agree"><span>上の内容に同意します</span></label>
+    <button class="primary" id="start" disabled>はじめる</button>`}`);
+  if (review) { on('#back', () => homeScreen()); return; }
   $('#agree').onchange = (e) => { $('#start').disabled = !e.target.checked; };
   on('#start', async () => {
     const next = copyState();
@@ -219,6 +223,7 @@ async function homeScreen() {
     }
   } catch (error) { warn('list', error); notice('写真を読み込めませんでした。ページを開き直してください。'); }
   show('page', `
+    <header class="brand"><span>モノドケの写真あつめ</span><button class="quiet" id="about">説明を見る</button></header>
     <h1>撮った写真</h1>
     ${cards.join('') || '<p class="empty">まだ写真はありません。<br>片付けたい机や床を1つ選び、<b>片付ける前</b>に撮ってください。<br><b>同じ場所の「前」と「後」で1セット</b>です。</p>'}
     <div class="actions">
@@ -226,6 +231,7 @@ async function homeScreen() {
       <button class="${ready ? 'primary' : ''}" id="send" ${ready ? '' : 'disabled'}>確認して送る（${ready}セット）</button>
     </div>
     <p class="small">撮った写真は、このブラウザの中に保存されます。ブラウザのデータを削除すると消えます。</p>`);
+  on('#about', () => consentScreen(true));
   on('#new', () => guideScreen());
   on('#send', () => sendScreen());
   on('[data-add]', (el) => cameraScreen(Number(el.dataset.place), el.dataset.add));

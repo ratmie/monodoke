@@ -97,3 +97,5 @@ h2 { font-size: 1rem; margin: 22px 0 8px; }
 .wanted { margin: 0 0 8px; padding: 10px 12px 10px 2em; background: #ffd23f; border-radius: 12px; font-weight: 700; }
 progress { width: 100%; height: 12px; accent-color: var(--pop); }
 .actions .actions { margin: 0; }
+.brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; }
+.brand button { width: auto; margin: 0; }
