@@ -118,6 +118,7 @@ function consentScreen() {
   show('page', `
     <h1 class="ask">AI学習のために、<br>片付け前後の写真を<br>提供いただけませんか</h1>
     <p>片付けで遊ぶアプリ「<a href="../" target="_blank" rel="noopener">モノドケ</a>」の開発に使います。</p>
+    <p><b>どの部屋でもOKです。</b>リビング、寝室、台所、洗面所、玄関など。</p>
     <h2>たとえば、こんな片付け</h2>
     <ul class="kinds">
       <li><b>ゴミを捨てる</b>ティッシュ、ペットボトル</li>
