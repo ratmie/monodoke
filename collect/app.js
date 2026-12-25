@@ -1,8 +1,9 @@
 'use strict';
 // 写真は端末の IndexedDB にだけ置く。外部通信はしない。
 const CONTACT = 'monodoke.app@gmail.com';
-const CONSENT_VERSION = 1;
+const CONSENT_VERSION = 2;
 const LONG_SIDE = 1280; // 長辺の画素数
+const MASK_COLOR = '#171b3a'; // 隠した所の塗りつぶし（不透明の単色）
 const PHASES = { before: '片付け前', middle: '途中', after: '片付けた後' };
 const PHASE_ORDER = ['before', 'middle', 'after'];
 const SLUG = { before: 'before', middle: 'middle', after: 'after' };
@@ -152,6 +153,7 @@ function consentScreen() {
       <li>写真は、このアプリが部屋の物を見分けるモデル（作り直しや別の方式も含む）の<b>学習と評価</b>に使います。</li>
       <li>学習したモデルは、<b>製品（商用を含む）</b>に使います。</li>
       <li><b>人・宛名・画面の中身</b>は写さないでください。</li>
+      <li>写ってしまった所は、撮った写真を開いて<b>「隠す」</b>で塗りつぶせます。</li>
       <li>写真は、自分で確認して送るまで<b>端末の外に出ません</b>。</li>
       <li>送った後に消してほしい時は <a href="mailto:${CONTACT}">${CONTACT}</a> へ。学習を終えたモデルからは、取り除けないことがあります。</li>
     </ul>
@@ -218,7 +220,8 @@ async function removePlace(no) {
   homeScreen();
 }
 
-async function photoScreen(no, seq) {
+/** from が 'send' の時は、送る前の確認画面から開いた（隠すだけできる）。 */
+async function photoScreen(no, seq, from) {
   const place = state.places.find((p) => p.no === no);
   const shot = place.shots.find((s) => s.seq === seq);
   let url = '';
@@ -227,10 +230,12 @@ async function photoScreen(no, seq) {
     <div class="bar"><button id="back">もどる</button><h2>${PHASES[shot.phase]}</h2><span></span></div>
     <div class="stage"><img src="${url}" alt="${PHASES[shot.phase]}の写真"></div>
     <div class="row">
-      <button id="retake">撮り直す</button>
-      <button class="danger" id="delete">消す</button>
+      <button id="mask">隠す</button>
+      ${from === 'send' ? '' : `<button id="retake">撮り直す</button>
+      <button class="danger" id="delete">消す</button>`}
     </div>`);
-  on('#back', () => homeScreen());
+  on('#back', () => (from === 'send' ? sendScreen() : homeScreen()));
+  on('#mask', () => maskScreen(no, seq, from));
   on('#retake', () => {
     if (shot.phase === 'before' && place.shots.length > 1
       && !confirm('前を撮り直すと、途中や後の写真と位置がずれることがあります。撮り直しますか？')) return;
@@ -249,6 +254,122 @@ async function photoScreen(no, seq) {
     catch (error) { warn('delete', error); notice('消せませんでした。ページを開き直してください。'); return; }
     homeScreen();
   });
+}
+
+// ---- 隠す ----
+/** 正規化した矩形を塗る範囲（画素）。外側に丸めて、指定より狭くならないようにする。 */
+function maskPixels(rect, width, height) {
+  const x = Math.floor(rect.x * width), y = Math.floor(rect.y * height);
+  return [x, y, Math.ceil((rect.x + rect.w) * width) - x, Math.ceil((rect.y + rect.h) * height) - y];
+}
+
+async function maskScreen(no, seq, from) {
+  const shot = state.places.find((p) => p.no === no).shots.find((s) => s.seq === seq);
+  const image = new Image();
+  try {
+    image.src = await photoURL(shot.key);
+    await image.decode();
+  } catch (error) {
+    warn('mask-load', error);
+    await photoScreen(no, seq, from);
+    notice('写真を読み込めませんでした。ページを開き直してください。');
+    return;
+  }
+  show('viewer', `
+    <div class="bar"><button id="back">もどる</button><h2>隠す</h2><span></span></div>
+    <p class="hint">指でなぞって隠す所を囲む。<br><b class="irreversible">決定すると元に戻せません</b></p>
+    <div class="stage"><canvas id="board" aria-label="隠す所を指で囲む写真"></canvas></div>
+    <div class="row">
+      <button id="undo" disabled>1つ取り消す</button>
+      <button class="primary" id="apply" disabled>決定</button>
+    </div>`);
+  const board = $('#board');
+  const context = board.getContext('2d');
+  board.width = image.naturalWidth;
+  board.height = image.naturalHeight;
+  const rects = []; // 写真に対する 0〜1 の座標
+  let drag = null;
+
+  const paint = () => {
+    context.drawImage(image, 0, 0);
+    const line = 2 * board.width / (board.getBoundingClientRect().width || board.width);
+    for (const rect of drag ? [...rects, drag.rect] : rects) {
+      const pixels = maskPixels(rect, board.width, board.height);
+      context.fillStyle = MASK_COLOR;
+      context.fillRect(...pixels);
+      context.strokeStyle = '#ffd23f'; // 決定前の目印。保存する写真には入れない
+      context.lineWidth = line;
+      context.strokeRect(...pixels);
+    }
+    $('#undo').disabled = $('#apply').disabled = rects.length === 0;
+  };
+  // 画面上の位置は、写真の表示そのもの（canvas）の枠を基準にする。
+  const point = (event) => {
+    const box = board.getBoundingClientRect();
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    return { x: clamp((event.clientX - box.left) / box.width), y: clamp((event.clientY - box.top) / box.height) };
+  };
+  const span = (a, b) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+
+  board.onpointerdown = (event) => {
+    if (drag || event.button !== 0) return;
+    event.preventDefault();
+    board.setPointerCapture(event.pointerId);
+    const start = point(event);
+    drag = { id: event.pointerId, start, rect: span(start, start) };
+  };
+  board.onpointermove = (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    drag.rect = span(drag.start, point(event));
+    paint();
+  };
+  board.onpointerup = (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const rect = span(drag.start, point(event));
+    const box = board.getBoundingClientRect();
+    drag = null;
+    if (rect.w * box.width >= 8 && rect.h * box.height >= 8) rects.push(rect); // タップは無視
+    paint();
+  };
+  board.onpointercancel = () => { drag = null; paint(); };
+
+  on('#back', () => {
+    if (rects.length && !confirm('まだ隠していません。やめてもどりますか？')) return;
+    photoScreen(no, seq, from);
+  });
+  on('#undo', () => { rects.pop(); paint(); });
+  on('#apply', async () => {
+    const buttons = [$('#back'), $('#undo'), $('#apply')];
+    for (const button of buttons) button.disabled = true;
+    board.onpointerdown = null;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const output = canvas.getContext('2d');
+      output.drawImage(image, 0, 0);
+      output.fillStyle = MASK_COLOR;
+      const added = rects.map((rect) => {
+        const [x, y, w, h] = maskPixels(rect, canvas.width, canvas.height);
+        output.fillRect(x, y, w, h);
+        return { x: x / canvas.width, y: y / canvas.height, w: w / canvas.width, h: h / canvas.height };
+      });
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+      if (!blob) throw new Error('encode');
+      const next = copyState();
+      const target = next.places.find((p) => p.no === no).shots.find((s) => s.seq === seq);
+      target.masks = (target.masks || []).concat(added);
+      // 同じキーに上書きする。元の写真は残さない。
+      await commit(next, [[shot.key, await blob.arrayBuffer()]]);
+    } catch (error) {
+      warn('mask-save', error);
+      await maskScreen(no, seq, from);
+      notice(storageMessage(error));
+      return;
+    }
+    photoScreen(no, seq, from);
+  });
+  paint();
 }
 
 // ---- 手本 ----
@@ -460,7 +581,7 @@ async function buildZip() {
       const data = await read('photos', shot.key);
       if (!data) throw new Error('missing photo');
       files.push({ name: file, data: new Uint8Array(data) });
-      entry.photos.push({ file, phase: shot.phase, order: order + 1, orientation: shot.orientation, width: shot.width, height: shot.height });
+      entry.photos.push({ file, phase: shot.phase, order: order + 1, orientation: shot.orientation, width: shot.width, height: shot.height, masks: shot.masks || [] });
     }
     manifest.places.push(entry);
   }
@@ -476,7 +597,8 @@ async function sendScreen() {
   try {
     for (const place of places) {
       for (const shot of shotsOf(place)) {
-        grid += `<figure><img src="${await photoURL(shot.key)}" alt=""><figcaption>${PHASES[shot.phase]}</figcaption></figure>`;
+        grid += `<button class="tile" data-place="${place.no}" data-shot="${shot.seq}">
+          <img src="${await photoURL(shot.key)}" alt=""><span>${PHASES[shot.phase]}</span></button>`;
         count++;
       }
     }
@@ -490,7 +612,7 @@ async function sendScreen() {
   const canShare = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
   show('page', `
     <h1>送る前に確認</h1>
-    <p><b>人・宛名・画面の中身</b>が写っていないか、1枚ずつ見てください。写っていたら戻って消してください。</p>
+    <p><b>人・宛名・画面の中身</b>が写っていないか、1枚ずつ見てください。写っていたら、写真をタップして<b>「隠す」</b>で塗りつぶせます（戻って消すこともできます）。</p>
     ${skipped ? `<p class="small">「片付けた後」がない${skipped}か所は送りません。</p>` : ''}
     <div class="grid">${grid}</div>
     <p class="small">${count}枚 / ${(file.size / 1e6).toFixed(1)}MB ・ 番号 ${state.id}（削除を頼む時に使います）</p>
@@ -502,6 +624,7 @@ async function sendScreen() {
     </div>`);
   const result = (text) => { $('#result').textContent = text; $('#result').hidden = false; $('#result').scrollIntoView({ block: 'nearest' }); };
   on('#back', () => homeScreen());
+  on('[data-shot]', (el) => photoScreen(Number(el.dataset.place), Number(el.dataset.shot), 'send'));
   on('#share', async () => {
     try {
       await navigator.share({ files: [file] });
