@@ -1,7 +1,15 @@
 'use strict';
-// 写真は端末の IndexedDB にだけ置く。外部通信はしない。
+// 写真は端末の IndexedDB に置く。外へ出るのは、本人が「送る」を押した時の zip だけ。
 const CONTACT = 'monodoke.app@gmail.com';
-const CONSENT_VERSION = 2;
+// 送り先は index.html の CSP（connect-src）から読む。'none' なら送る機能はない。
+const UPLOAD_URL = (() => {
+  const policy = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+  const source = (/connect-src\s+([^;]+)/.exec(policy) || [])[1];
+  return source && source.trim() !== "'none'" ? source.trim() : '';
+})();
+// 送り先の有無で写真の扱いが変わるので、同意版も分ける。文面を変えたら上げる。
+const CONSENT_VERSION = UPLOAD_URL ? 5 : 4;
+const MAX_UPLOAD = 20_000_000; // Worker の MAX_BYTES と合わせる
 const LONG_SIDE = 1280; // 長辺の画素数
 const MASK_COLOR = '#171b3a'; // 隠した所の塗りつぶし（不透明の単色）
 const PHASES = { before: '片付け前', middle: '途中', after: '片付けた後' };
@@ -34,6 +42,21 @@ function storageMessage(error) {
     ? '端末の空き容量が足りず、保存できませんでした。不要な写真を消してから、もう一度試してください。'
     : '端末に保存できませんでした。プライベートブラウズを切って、SafariかChromeで開き直してください。';
 }
+
+// ---- 招待コード ----
+/** 招待リンクの #k=… を返す（なければ ''）。リンクは別のブラウザで開き直せるよう、URLに残す。 */
+function invitedCode() {
+  const code = new URLSearchParams(location.hash.slice(1)).get('k') || '';
+  return /^[A-Za-z0-9_-]{8,64}$/.test(code) ? code : '';
+}
+async function saveInvite() {
+  const code = invitedCode();
+  if (!code || code === state.invite) return;
+  const next = copyState();
+  next.invite = code;
+  try { await commit(next); } catch (error) { warn('invite', error); }
+}
+window.addEventListener('hashchange', () => { if (db) saveInvite(); });
 
 // ---- 保存 ----
 function openDB() {
@@ -119,6 +142,7 @@ function consentScreen() {
   show('page', `
     <h1 class="ask">AI学習のために、<br>片付け前後の写真を<br>提供いただけませんか</h1>
     <p>片付けで遊ぶアプリ「<a href="../" target="_blank" rel="noopener">モノドケ</a>」の開発に使います。</p>
+    <p><b>同じ場所の「前」と「後」の写真で1セット</b>です。</p>
     <p><b>どの部屋でもOKです。</b>リビング、寝室、台所、洗面所、玄関など。</p>
     <h2>たとえば、こんな片付け</h2>
     <ul class="kinds">
@@ -134,8 +158,8 @@ function consentScreen() {
       <li>ケーブル、文房具</li>
       <li>床に置いた物</li>
     </ul>
-    <p>全部片付けなくても大丈夫です。少し片付けるだけでもOK。</p>
-    <p class="small">レシートや書類は、文字が読めない距離で。</p>
+    <p>全部片付けなくても大丈夫です。少し片付けるだけでもOKです。</p>
+    <p class="small">レシートや書類は、文字が読めない距離で撮ってください。</p>
     <h2>OKの例</h2>
     <div class="examples pair">
       <figure>${scene('before')}<figcaption>片付ける前</figcaption></figure>
@@ -150,12 +174,13 @@ function consentScreen() {
     </div>
     <h2>写真の扱い</h2>
     <ul class="terms">
-      <li>写真は、このアプリが部屋の物を見分けるモデル（作り直しや別の方式も含む）の<b>学習と評価</b>に使います。</li>
-      <li>学習したモデルは、<b>製品（商用を含む）</b>に使います。</li>
-      <li><b>人・宛名・画面の中身</b>は写さないでください。</li>
-      <li>写ってしまった所は、撮った写真を開いて<b>「隠す」</b>で塗りつぶせます。</li>
-      <li>写真は、自分で確認して送るまで<b>端末の外に出ません</b>。</li>
-      <li>送った後に消してほしい時は <a href="mailto:${CONTACT}">${CONTACT}</a> へ。学習を終えたモデルからは、取り除けないことがあります。</li>
+      <li>部屋の物を認識するAIの<b>学習・評価・改善</b>に使います（作り直しや別の方式も含みます）。</li>
+      <li>学習したAIは、将来の<b>有料版を含むアプリなどの製品（商用を含む）</b>に使います。</li>
+      <li><b>人・宛名・画面の中身</b>は写さないでください。写った所は、送る前に塗りつぶせます。</li>
+      ${UPLOAD_URL
+        ? `<li>写真は、<b>「送る」を押すまで端末の外に出ません</b>。押すと、開発者の保存先（Cloudflare）に送られます。「送る」が使えない時は、まとめて共有・保存して依頼者に渡してください。</li>`
+        : `<li>写真は、自分で確認して送るまで<b>端末の外に出ません</b>。</li>`}
+      <li>送った後の削除の依頼は、<b>番号 ${state.id}</b> を添えて <a href="mailto:${CONTACT}">${CONTACT}</a> へ。番号は、送る前の確認画面と送った後にも表示されます。学習を終えたモデルからは、取り除けないことがあります。</li>
     </ul>
     <label class="check"><input type="checkbox" id="agree"><span>上の内容に同意します</span></label>
     <button class="primary" id="start" disabled>はじめる</button>`);
@@ -184,29 +209,29 @@ async function homeScreen() {
       }
       const has = (p) => place.shots.some((s) => s.phase === p);
       cards.push(`<section class="place" data-no="${place.no}">
-        <header><h2>場所 ${index + 1}</h2><span class="badge ${complete(place) ? 'ok' : ''}">${complete(place) ? 'そろった' : '後がまだ'}</span></header>
+        <header><h2>セット ${index + 1}</h2><span class="badge ${complete(place) ? 'ok' : ''}">${complete(place) ? '前後そろい' : '後が未撮影'}</span></header>
         <div class="tiles">${tiles.join('')}</div>
         <div class="row">
           ${has('after') ? '' : `<button class="primary" data-add="after" data-place="${place.no}">片付けた後を撮る</button>
           <button data-add="middle" data-place="${place.no}">途中を撮る</button>`}
-          <button class="quiet" data-remove="${place.no}">この場所を消す</button>
+          <button class="quiet" data-remove="${place.no}">このセットを消す</button>
         </div></section>`);
     }
   } catch (error) { warn('list', error); notice('写真を読み込めませんでした。ページを開き直してください。'); }
   show('page', `
     <h1>撮った写真</h1>
-    ${cards.join('') || '<p class="empty">片付けたい机や床を1つ選んで、<b>片付ける前</b>に撮ってください。</p>'}
+    ${cards.join('') || '<p class="empty">まだ写真はありません。<br>片付けたい机や床を1つ選び、<b>片付ける前</b>に撮ってください。<br><b>同じ場所の「前」と「後」で1セット</b>です。</p>'}
     <div class="actions">
       <button class="${state.places.some((p) => !complete(p)) ? '' : 'primary'}" id="new">新しい場所を撮る</button>
-      <button class="${ready ? 'primary' : ''}" id="send" ${ready ? '' : 'disabled'}>確認して送る（${ready}か所）</button>
+      <button class="${ready ? 'primary' : ''}" id="send" ${ready ? '' : 'disabled'}>確認して送る（${ready}セット）</button>
     </div>
-    <p class="small">写真はこの端末の中だけにあります。閲覧データを消すと写真も消えます。</p>`);
+    <p class="small">撮った写真は、このブラウザの中に保存されます。ブラウザのデータを削除すると消えます。</p>`);
   on('#new', () => guideScreen());
   on('#send', () => sendScreen());
   on('[data-add]', (el) => cameraScreen(Number(el.dataset.place), el.dataset.add));
   on('[data-shot]', (el) => photoScreen(Number(el.dataset.place), Number(el.dataset.shot)));
   on('[data-remove]', async (el) => {
-    if (!confirm('この場所の写真をすべて消しますか？')) return;
+    if (!confirm('このセットの写真をすべて消しますか？')) return;
     await removePlace(Number(el.dataset.remove));
   });
 }
@@ -220,7 +245,7 @@ async function removePlace(no) {
   homeScreen();
 }
 
-/** from が 'send' の時は、送る前の確認画面から開いた（隠すだけできる）。 */
+/** from が 'send' の時は、送る前の確認画面で隠した直後（結果の確認と、もう一度隠すことができる）。 */
 async function photoScreen(no, seq, from) {
   const place = state.places.find((p) => p.no === no);
   const shot = place.shots.find((s) => s.seq === seq);
@@ -243,7 +268,7 @@ async function photoScreen(no, seq, from) {
   });
   on('#delete', async () => {
     if (shot.phase === 'before') {
-      if (confirm('前の写真を消すと、この場所の写真をすべて消します。よいですか？')) await removePlace(no);
+      if (confirm('前の写真を消すと、このセットの写真がすべて消えます。消しますか？')) await removePlace(no);
       return;
     }
     if (!confirm('この写真を消しますか？')) return;
@@ -277,7 +302,7 @@ async function maskScreen(no, seq, from) {
   }
   show('viewer', `
     <div class="bar"><button id="back">もどる</button><h2>隠す</h2><span></span></div>
-    <p class="hint">指でなぞって隠す所を囲む。<br><b class="irreversible">決定すると元に戻せません</b></p>
+    <p class="hint">指でなぞって、隠す所を囲んでください。<br><b class="irreversible">決定すると元に戻せません</b></p>
     <div class="stage"><canvas id="board" aria-label="隠す所を指で囲む写真"></canvas></div>
     <div class="row">
       <button id="undo" disabled>1つ取り消す</button>
@@ -334,8 +359,8 @@ async function maskScreen(no, seq, from) {
   board.onpointercancel = () => { drag = null; paint(); };
 
   on('#back', () => {
-    if (rects.length && !confirm('まだ隠していません。やめてもどりますか？')) return;
-    photoScreen(no, seq, from);
+    if (rects.length && !confirm('まだ隠していません。やめて戻りますか？')) return;
+    if (from === 'send') sendScreen(); else photoScreen(no, seq);
   });
   on('#undo', () => { rects.pop(); paint(); });
   on('#apply', async () => {
@@ -386,12 +411,12 @@ function guideFigure(floor) {
 function guideScreen(back) {
   show('page guide', `
     <h1>撮り方</h1>
+    <p><b>前と後は、同じ場所・同じ高さ・同じ向きで撮ってください。</b></p>
     <figure>${guideFigure(false)}<figcaption><b>机</b> 斜め上から 0.5〜1.5m</figcaption></figure>
-    <figure>${guideFigure(true)}<figcaption><b>床</b> 1〜2m はなれて</figcaption></figure>
-    <p>後の写真も、<b>同じ場所・同じ向き</b>から撮ります。</p>
-    <p class="warn">人・宛名・画面の中身は写さないでね</p>
+    <figure>${guideFigure(true)}<figcaption><b>床</b> 1〜2m はなれた所から</figcaption></figure>
+    <p class="warn">人・宛名・画面の中身は写さないでください。</p>
     <div class="actions">
-      <button class="primary" id="go">${back ? 'わかった' : '片付ける前を撮る'}</button>
+      <button class="primary" id="go">${back ? '撮影にもどる' : '片付ける前を撮る'}</button>
       ${back ? '' : '<button class="quiet" id="back">もどる</button>'}
     </div>`);
   on('#go', () => (back ? back() : cameraScreen(null, 'before')));
@@ -417,7 +442,7 @@ async function cameraScreen(no, phase, retakeSeq) {
       ${ghostURL ? `<img id="ghost" class="faint" src="${ghostURL}" alt="">` : ''}
     </div></div>
     <div class="controls">
-      ${ghostURL ? '<button id="blend">前の写真: うすく</button>' : '<span></span>'}
+      ${ghostURL ? '<button id="blend">下絵: うすく</button>' : '<span></span>'}
       <button id="shutter" aria-label="撮る" disabled></button>
       <span></span>
     </div>`);
@@ -434,8 +459,8 @@ async function cameraScreen(no, phase, retakeSeq) {
     const ready = stream && video.videoWidth > 0 && !turned;
     shutter.disabled = !ready;
     if (!stream) return;
-    hint.textContent = turned ? `スマホを${locked === 'portrait' ? '縦' : '横'}にしてね（前の写真と同じ向き）`
-      : locked ? '前の写真に重なる位置で撮ってね' : '片付けたい所が全部入るように';
+    hint.textContent = turned ? `スマホを${locked === 'portrait' ? '縦' : '横'}にしてください（前の写真と同じ向き）`
+      : locked ? '下絵に輪郭を合わせて撮ってください' : '片付けたい所を全部入れてください';
   };
   const fail = (text) => {
     hint.textContent = text;
@@ -502,7 +527,7 @@ async function cameraScreen(no, phase, retakeSeq) {
   on('#blend', (el) => {
     level = (level + 1) % levels.length;
     $('#ghost').className = levels[level][0];
-    el.textContent = `前の写真: ${levels[level][1]}`;
+    el.textContent = `下絵: ${levels[level][1]}`;
   });
   on('#shutter', async () => {
     if (shutter.disabled) return;
@@ -534,7 +559,7 @@ function reviewScreen(photo, no, phase, retakeSeq) {
   const url = URL.createObjectURL(photo.blob);
   show('viewer', `
     <div class="bar"><span></span><h2>${PHASES[phase]}</h2><span></span></div>
-    <p class="hint">人・宛名・画面の中身は写っていない？</p>
+    <p class="hint">写り方を確認してください。</p>
     <div class="stage"><img src="${url}" alt="今撮った写真"></div>
     <div class="row">
       <button id="retake">撮り直す</button>
@@ -610,29 +635,76 @@ async function sendScreen() {
     return;
   }
   const canShare = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
+  const canUpload = !!(UPLOAD_URL && state.invite) && file.size <= MAX_UPLOAD;
+  let digest = '', sent = false;
+  if (canUpload) {
+    // zip は日時が固定なので、中身が同じなら同じ値になる
+    try {
+      const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+      digest = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+      sent = state.sent === digest;
+    } catch (error) { warn('digest', error); }
+  }
+  const fallback = `
+      ${canShare ? `<button class="${canUpload ? '' : 'primary'}" id="share">まとめて共有する（zip）</button>` : ''}
+      <button class="${canShare || canUpload ? '' : 'primary'}" id="download">まとめて保存する（zip）</button>`;
+  const why = !UPLOAD_URL ? '' : file.size > MAX_UPLOAD
+    ? '大きすぎて「送る」が使えません。zipを依頼者に渡すか、セットを減らしてください。'
+    : state.invite ? '' : '「送る」は招待リンクから開いた時に使えます。';
   show('page', `
     <h1>送る前に確認</h1>
-    <p><b>人・宛名・画面の中身</b>が写っていないか、1枚ずつ見てください。写っていたら、写真をタップして<b>「隠す」</b>で塗りつぶせます（戻って消すこともできます）。</p>
-    ${skipped ? `<p class="small">「片付けた後」がない${skipped}か所は送りません。</p>` : ''}
+    <p><b>人・宛名・画面の中身</b>が写っていないか、1枚ずつ確認してください。<b>写真をタップすると、塗りつぶせます。</b>撮り直しや削除は、戻ってからできます。</p>
+    ${skipped ? `<p class="small">「片付けた後」がない${skipped}セットは送りません。</p>` : ''}
     <div class="grid">${grid}</div>
-    <p class="small">${count}枚 / ${(file.size / 1e6).toFixed(1)}MB ・ 番号 ${state.id}（削除を頼む時に使います）</p>
-    <p id="result" class="result" hidden></p>
+    <p class="small">${places.length}セット・${count}枚 / ${(file.size / 1e6).toFixed(1)}MB<br>番号 ${state.id}（削除の依頼に使います。送った後にも表示されます）</p>
+    ${canUpload ? '<p>「送る」を押すと、開発者の保存先（Cloudflare）に送られます。押すまで端末の外に出ません。</p>' : ''}
+    ${why ? `<p class="small">${why}</p>` : ''}
+    <progress id="progress" max="1" value="0" aria-label="送信の進み具合" hidden></progress>
+    <p id="result" class="result" role="status" hidden></p>
     <div class="actions">
-      ${canShare ? '<button class="primary" id="share">確認したので送る</button>' : ''}
-      <button class="${canShare ? '' : 'primary'}" id="download">${canShare ? 'ファイルを保存する' : '確認したので保存する'}</button>
+      ${canUpload ? `<button class="primary" id="upload" ${sent ? 'disabled' : ''}>${sent ? '送信済み' : '確認したので送る'}</button>
+      <div class="actions" id="fallback" hidden>${fallback}</div>` : fallback}
       <button class="quiet" id="back">もどる</button>
     </div>`);
   const result = (text) => { $('#result').textContent = text; $('#result').hidden = false; $('#result').scrollIntoView({ block: 'nearest' }); };
   on('#back', () => homeScreen());
-  on('[data-shot]', (el) => photoScreen(Number(el.dataset.place), Number(el.dataset.shot), 'send'));
+  on('[data-shot]', (el) => maskScreen(Number(el.dataset.place), Number(el.dataset.shot), 'send'));
+  const done = () => result(`送りました。ありがとうございます。番号 ${state.id}`);
+  if (sent) done();
+  on('#upload', (button) => {
+    const bar = $('#progress');
+    button.disabled = true;
+    button.textContent = '送っています…';
+    bar.hidden = false;
+    bar.value = 0;
+    result('送っています。この画面のままお待ちください。');
+    const request = uploadZip(file, (ratio) => { bar.value = ratio; }, async (status) => {
+      cleanup = null;
+      bar.hidden = true;
+      if (status === 200) {
+        button.textContent = '送信済み';
+        done();
+        const next = copyState();
+        next.sent = digest;
+        try { await commit(next); } catch (error) { warn('sent', error); }
+        return;
+      }
+      console.warn(`[collect] upload: status ${status}`);
+      button.disabled = false;
+      button.textContent = 'もう一度送る';
+      $('#fallback').hidden = false;
+      result(`${uploadFailure(status)}下のボタンでzipを共有・保存して、依頼者に渡すこともできます。`);
+    });
+    cleanup = () => request.abort(); // 画面を離れたら中止する
+  });
   on('#share', async () => {
     try {
       await navigator.share({ files: [file] });
-      result('共有に渡しました。頼んだ人に届いたか確かめてね。');
+      result(`共有に渡しました。依頼者に届いたか確認してください。番号 ${state.id}`);
     } catch (error) {
       if (error.name === 'AbortError') return;
       warn('share', error);
-      result('共有できませんでした。「ファイルを保存する」で保存して、頼んだ人に送ってください。');
+      result('共有できませんでした。「まとめて保存する（zip）」で保存して、送ってください。');
     }
   });
   on('#download', () => {
@@ -644,8 +716,29 @@ async function sendScreen() {
     document.body.append(link);
     link.click();
     link.remove();
-    result(`まだ送られていません。保存した ${file.name} を、頼んだ人に送ってください。`);
+    result(`まだ送られていません。保存した ${file.name} を ${CONTACT} へのメールに添付するか、依頼者に渡してください。番号 ${state.id}`);
   });
+}
+
+/** 成否は done(HTTPの状態。つながらない時は0)。中止した時は呼ばない。 */
+function uploadZip(file, progress, done) {
+  const request = new XMLHttpRequest(); // fetch は送信の進み具合が取れない
+  request.open('POST', UPLOAD_URL);
+  request.setRequestHeader('Content-Type', 'application/zip');
+  request.setRequestHeader('X-Invite-Code', state.invite);
+  request.setRequestHeader('X-Set-Id', state.id);
+  request.timeout = 5 * 60 * 1000;
+  request.upload.onprogress = (event) => { if (event.lengthComputable) progress(event.loaded / event.total); };
+  request.onload = () => done(request.status);
+  request.onerror = request.ontimeout = () => done(0);
+  request.send(file);
+  return request;
+}
+function uploadFailure(status) {
+  if (status === 401) return '招待コードが違います。招待リンクから開き直してください。';
+  if (status === 429) return '回数が多すぎます。1分ほど待ってから、もう一度試してください。';
+  if (status === 507) return '今日の受け付けはいっぱいです。明日もう一度試してください。';
+  return '送れませんでした。電波のよい所で、もう一度試してください。';
 }
 
 // ---- 起動 ----
@@ -659,6 +752,7 @@ async function sendScreen() {
       state.id = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
       await commit(copyState());
     }
+    await saveInvite();
   } catch (error) {
     warn('open', error);
     show('page', '<h1>開けませんでした</h1>');

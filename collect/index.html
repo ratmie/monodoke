@@ -5,15 +5,16 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<!-- connect-src 'none': このページから写真をサーバーへ送れないようにする -->
+<!-- 送り先はここ1か所。connect-src の 'none' を Worker の URL（…/upload）に置き換えると「送る」が出る。
+     'none' の間は、このページから写真をサーバーへ送れない。手順は README.md -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src blob: mediastream:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>モノドケの写真あつめ</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=bc6b3e1a">
+<link rel="stylesheet" href="style.css?v=0f6912db">
 </head>
 <body>
 <main id="app"><noscript>JavaScriptを有効にしてください。</noscript></main>
 <script src="zip.js"></script>
-<script src="app.js?v=bc6b3e1a"></script>
+<script src="app.js?v=0f6912db"></script>
 </body>
 </html>
