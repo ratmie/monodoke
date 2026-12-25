@@ -21,3 +21,7 @@ footer{font-size:13px}
 a{color:inherit}
 .doc{text-align:left;max-width:680px;margin:0 auto;padding:40px 20px}
 .doc h2{margin:28px 0 8px;font-size:20px}
+.follow{margin-top:24px;font-weight:700}
+.cta{display:flex;flex-wrap:wrap;gap:16px;justify-content:center;margin-top:8px}
+.cta a{display:inline-block;min-width:160px;background:var(--mint);color:var(--ink);border:3px solid var(--ink);border-radius:99px;padding:8px 24px;font-weight:700;text-decoration:none;box-shadow:0 4px 0 var(--ink)}
+.dark .cta a{box-shadow:0 4px 0 var(--mint);background:var(--yellow);border-color:var(--paper)}
