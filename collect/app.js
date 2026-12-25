@@ -1,0 +1,497 @@
+'use strict';
+// 写真は端末の IndexedDB にだけ置く。外部通信はしない。
+const CONTACT = 'monodoke.app@gmail.com';
+const CONSENT_VERSION = 1;
+const LONG_SIDE = 1280; // 長辺の画素数
+const PHASES = { before: '片付け前', middle: '途中', after: '片付けた後' };
+const PHASE_ORDER = ['before', 'middle', 'after'];
+const SLUG = { before: 'before', middle: 'middle', after: 'after' };
+
+const app = document.getElementById('app');
+let db = null;
+let state = { consent: 0, id: '', nextPlace: 1, places: [] };
+let urls = [];
+let cleanup = null; // 今の画面の後片付け（カメラ停止など）
+
+// ---- 表示の失敗とログ（写真は出さない） ----
+function warn(where, error) { console.warn(`[collect] ${where}: ${error && error.name}`); }
+/** 画面の流れの中に出す（ボタンに重ねない。docs/LAYOUT.md）。 */
+function notice(text) {
+  let box = app.querySelector('.hint');
+  if (!box) {
+    box = document.createElement('p');
+    box.className = 'hint';
+    app.prepend(box);
+  }
+  box.textContent = text;
+  box.classList.add('error');
+  box.setAttribute('role', 'alert');
+  window.scrollTo(0, 0);
+}
+function storageMessage(error) {
+  return error && error.name === 'QuotaExceededError'
+    ? '端末の空き容量が足りず、保存できませんでした。不要な写真を消してから、もう一度試してください。'
+    : '端末に保存できませんでした。プライベートブラウズを切って、SafariかChromeで開き直してください。';
+}
+
+// ---- 保存 ----
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('monodoke-collect', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('meta');
+      request.result.createObjectStore('photos');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+/** meta（一覧）と写真を1回のトランザクションで書く。 */
+function commit(nextState, puts = [], deletes = []) {
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction(['meta', 'photos'], 'readwrite');
+      tx.objectStore('meta').put(nextState, 'state');
+      for (const [key, value] of puts) tx.objectStore('photos').put(value, key);
+      for (const key of deletes) tx.objectStore('photos').delete(key);
+      tx.oncomplete = () => { state = nextState; resolve(); };
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('abort'));
+    } catch (error) { reject(error); }
+  });
+}
+function read(store, key) {
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(store).objectStore(store).get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+const copyState = () => JSON.parse(JSON.stringify(state));
+
+async function photoURL(key) {
+  const data = await read('photos', key);
+  if (!data) return '';
+  const url = URL.createObjectURL(new Blob([data], { type: 'image/jpeg' }));
+  urls.push(url);
+  return url;
+}
+const shotsOf = (place) => [...place.shots].sort((a, b) =>
+  PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase) || a.seq - b.seq);
+const complete = (place) => ['before', 'after'].every((p) => place.shots.some((s) => s.phase === p));
+
+// ---- 画面の切り替え ----
+function show(name, html) {
+  if (cleanup) { cleanup(); cleanup = null; }
+  // 次の画面で使わない画像だけ捨てる
+  urls = urls.filter((url) => html.includes(url) || URL.revokeObjectURL(url));
+  app.className = name;
+  app.innerHTML = html;
+  window.scrollTo(0, 0);
+}
+const $ = (selector) => app.querySelector(selector);
+function on(selector, handler) {
+  for (const el of app.querySelectorAll(selector)) el.addEventListener('click', () => handler(el));
+}
+
+// ---- 同意 ----
+function consentScreen() {
+  show('page', `
+    <h1>お部屋の写真を<br>集めています</h1>
+    <p>片付けで遊ぶアプリ「<a href="../" target="_blank" rel="noopener">モノドケ</a>」を作っています。片付ける前と後の写真を撮って、送ってください。</p>
+    <p class="small">ふだんのアプリは写真を外に送りません。このページは開発への協力用で、送ってもらった写真は学習に使います。</p>
+    <ul class="terms">
+      <li>写真は、このアプリが部屋の物を見分けるモデル（作り直しや別の方式も含む）の<b>学習と評価</b>に使います。</li>
+      <li>学習したモデルは、<b>製品（商用を含む）</b>に使います。</li>
+      <li><b>人・宛名・画面の中身</b>は写さないでください。</li>
+      <li>写真は、自分で確認して送るまで<b>端末の外に出ません</b>。</li>
+      <li>送った後に消してほしい時は <a href="mailto:${CONTACT}">${CONTACT}</a> へ。学習を終えたモデルからは、取り除けないことがあります。</li>
+    </ul>
+    <label class="check"><input type="checkbox" id="agree"><span>上の内容に同意します</span></label>
+    <button class="primary" id="start" disabled>はじめる</button>`);
+  $('#agree').onchange = (e) => { $('#start').disabled = !e.target.checked; };
+  on('#start', async () => {
+    const next = copyState();
+    next.consent = CONSENT_VERSION;
+    try { await commit(next); } catch (error) { warn('consent', error); notice(storageMessage(error)); return; }
+    // 消されにくくする。断られても撮影はできる。
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch((e) => warn('persist', e));
+    homeScreen();
+  });
+}
+
+// ---- 一覧 ----
+async function homeScreen() {
+  const ready = state.places.filter(complete).length;
+  const cards = [];
+  show('page', '<p>よみこみ中…</p>');
+  try {
+    for (const [index, place] of state.places.entries()) {
+      const tiles = [];
+      for (const shot of shotsOf(place)) {
+        tiles.push(`<button class="tile" data-place="${place.no}" data-shot="${shot.seq}">
+          <img src="${await photoURL(shot.key)}" alt=""><span>${PHASES[shot.phase]}</span></button>`);
+      }
+      const has = (p) => place.shots.some((s) => s.phase === p);
+      cards.push(`<section class="place" data-no="${place.no}">
+        <header><h2>場所 ${index + 1}</h2><span class="badge ${complete(place) ? 'ok' : ''}">${complete(place) ? 'そろった' : '後がまだ'}</span></header>
+        <div class="tiles">${tiles.join('')}</div>
+        <div class="row">
+          ${has('after') ? '' : `<button class="primary" data-add="after" data-place="${place.no}">片付けた後を撮る</button>
+          <button data-add="middle" data-place="${place.no}">途中を撮る</button>`}
+          <button class="quiet" data-remove="${place.no}">この場所を消す</button>
+        </div></section>`);
+    }
+  } catch (error) { warn('list', error); notice('写真を読み込めませんでした。ページを開き直してください。'); }
+  show('page', `
+    <h1>撮った写真</h1>
+    ${cards.join('') || '<p class="empty">片付けたい机や床を1つ選んで、<b>片付ける前</b>に撮ってください。</p>'}
+    <div class="actions">
+      <button class="${state.places.some((p) => !complete(p)) ? '' : 'primary'}" id="new">新しい場所を撮る</button>
+      <button class="${ready ? 'primary' : ''}" id="send" ${ready ? '' : 'disabled'}>確認して送る（${ready}か所）</button>
+    </div>
+    <p class="small">写真はこの端末の中だけにあります。閲覧データを消すと写真も消えます。</p>`);
+  on('#new', () => guideScreen());
+  on('#send', () => sendScreen());
+  on('[data-add]', (el) => cameraScreen(Number(el.dataset.place), el.dataset.add));
+  on('[data-shot]', (el) => photoScreen(Number(el.dataset.place), Number(el.dataset.shot)));
+  on('[data-remove]', async (el) => {
+    if (!confirm('この場所の写真をすべて消しますか？')) return;
+    await removePlace(Number(el.dataset.remove));
+  });
+}
+
+async function removePlace(no) {
+  const next = copyState();
+  const place = next.places.find((p) => p.no === no);
+  next.places = next.places.filter((p) => p.no !== no);
+  try { await commit(next, [], place.shots.map((s) => s.key)); }
+  catch (error) { warn('delete', error); notice('消せませんでした。ページを開き直してください。'); return; }
+  homeScreen();
+}
+
+async function photoScreen(no, seq) {
+  const place = state.places.find((p) => p.no === no);
+  const shot = place.shots.find((s) => s.seq === seq);
+  let url = '';
+  try { url = await photoURL(shot.key); } catch (error) { warn('photo', error); }
+  show('viewer', `
+    <div class="bar"><button id="back">もどる</button><h2>${PHASES[shot.phase]}</h2><span></span></div>
+    <div class="stage"><img src="${url}" alt="${PHASES[shot.phase]}の写真"></div>
+    <div class="row">
+      <button id="retake">撮り直す</button>
+      <button class="danger" id="delete">消す</button>
+    </div>`);
+  on('#back', () => homeScreen());
+  on('#retake', () => {
+    if (shot.phase === 'before' && place.shots.length > 1
+      && !confirm('前を撮り直すと、途中や後の写真と位置がずれることがあります。撮り直しますか？')) return;
+    cameraScreen(no, shot.phase, seq);
+  });
+  on('#delete', async () => {
+    if (shot.phase === 'before') {
+      if (confirm('前の写真を消すと、この場所の写真をすべて消します。よいですか？')) await removePlace(no);
+      return;
+    }
+    if (!confirm('この写真を消しますか？')) return;
+    const next = copyState();
+    const target = next.places.find((p) => p.no === no);
+    target.shots = target.shots.filter((s) => s.seq !== seq);
+    try { await commit(next, [], [shot.key]); }
+    catch (error) { warn('delete', error); notice('消せませんでした。ページを開き直してください。'); return; }
+    homeScreen();
+  });
+}
+
+// ---- 手本 ----
+function guideFigure(floor) {
+  const top = floor ? 112 : 84;
+  return `<svg viewBox="0 0 200 130" role="img" aria-label="${floor ? '床は1〜2m離れて撮る' : '机は斜め上0.5〜1.5mから撮る'}">
+    ${floor ? '<path class="line" d="M10 114H190"/>' : '<path class="line" d="M95 86H190M108 86V118M177 86V118M10 118H190"/>'}
+    <rect class="thing" x="128" y="${top - 16}" width="14" height="16" rx="3"/>
+    <circle class="thing" cx="157" cy="${top - 7}" r="7"/>
+    <rect class="phone" x="24" y="14" width="20" height="36" rx="4" transform="rotate(${floor ? 36 : 24} 34 32)"/>
+    <path class="sight" d="M47 42L130 ${top - 8}"/>
+  </svg>`;
+}
+function guideScreen(back) {
+  show('page guide', `
+    <h1>撮り方</h1>
+    <figure>${guideFigure(false)}<figcaption><b>机</b> 斜め上から 0.5〜1.5m</figcaption></figure>
+    <figure>${guideFigure(true)}<figcaption><b>床</b> 1〜2m はなれて</figcaption></figure>
+    <p>後の写真も、<b>同じ場所・同じ向き</b>から撮ります。</p>
+    <p class="warn">人・宛名・画面の中身は写さないでね</p>
+    <div class="actions">
+      <button class="primary" id="go">${back ? 'わかった' : '片付ける前を撮る'}</button>
+      ${back ? '' : '<button class="quiet" id="back">もどる</button>'}
+    </div>`);
+  on('#go', () => (back ? back() : cameraScreen(null, 'before')));
+  on('#back', () => homeScreen());
+}
+
+// ---- 撮影 ----
+async function cameraScreen(no, phase, retakeSeq) {
+  const place = no === null ? null : state.places.find((p) => p.no === no);
+  const retaking = place && place.shots.find((s) => s.seq === retakeSeq);
+  const before = place && place.shots.find((s) => s.phase === 'before');
+  // 後と途中は前の写真と同じ向きに固定する。
+  const locked = before && phase !== 'before' ? before.orientation : null;
+  let ghostURL = '';
+  if (locked) {
+    try { ghostURL = await photoURL(before.key); } catch (error) { warn('ghost', error); }
+  }
+  show('camera', `
+    <div class="bar"><button id="back">もどる</button><h2>${PHASES[phase]}</h2><button id="help">撮り方</button></div>
+    <p class="hint" id="hint">カメラを用意しています…</p>
+    <div class="stage"><div class="frame" id="frame">
+      <video id="video" playsinline muted autoplay></video>
+      ${ghostURL ? `<img id="ghost" class="faint" src="${ghostURL}" alt="">` : ''}
+    </div></div>
+    <div class="controls">
+      ${ghostURL ? '<button id="blend">前の写真: うすく</button>' : '<span></span>'}
+      <button id="shutter" aria-label="撮る" disabled></button>
+      <span></span>
+    </div>`);
+
+  const video = $('#video'), frame = $('#frame'), shutter = $('#shutter'), hint = $('#hint');
+  let stream = null, alive = true, starting = false;
+  const deviceOrientation = () => (window.innerWidth > window.innerHeight ? 'landscape' : 'portrait');
+  const target = () => locked || deviceOrientation();
+  const stop = () => { if (stream) for (const t of stream.getTracks()) t.stop(); stream = null; };
+
+  const update = () => {
+    frame.classList.toggle('landscape', target() === 'landscape');
+    const turned = locked && locked !== deviceOrientation();
+    const ready = stream && video.videoWidth > 0 && !turned;
+    shutter.disabled = !ready;
+    if (!stream) return;
+    hint.textContent = turned ? `スマホを${locked === 'portrait' ? '縦' : '横'}にしてね（前の写真と同じ向き）`
+      : locked ? '前の写真に重なる位置で撮ってね' : '片付けたい所が全部入るように';
+  };
+  const fail = (text) => {
+    hint.textContent = text;
+    hint.classList.add('error');
+    shutter.disabled = true;
+    frame.classList.add('off');
+    if (!$('#retry')) {
+      const retry = document.createElement('button');
+      retry.id = 'retry';
+      retry.textContent = 'もう一度カメラを開く';
+      retry.onclick = start;
+      hint.after(retry);
+    }
+  };
+  async function start() {
+    if (starting || !alive) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      fail('このブラウザではカメラを使えません。SafariかChromeで開いてください（アプリ内ブラウザでは使えないことがあります）。');
+      return;
+    }
+    starting = true;
+    stop();
+    hint.classList.remove('error');
+    frame.classList.remove('off');
+    if ($('#retry')) $('#retry').remove();
+    try {
+      const next = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+      if (!alive || document.hidden) { for (const t of next.getTracks()) t.stop(); return; }
+      stream = next;
+      next.getVideoTracks()[0].addEventListener('ended', () => {
+        if (alive && stream === next) { stop(); fail('カメラが止まりました。'); }
+      });
+      video.srcObject = next;
+      await video.play();
+      update();
+    } catch (error) {
+      warn('camera', error);
+      if (!alive) return;
+      stop();
+      fail(error.name === 'NotAllowedError'
+        ? 'カメラが許可されていません。ブラウザの設定でこのページのカメラを許可してから、もう一度開いてください。'
+        : error.name === 'NotFoundError' ? 'カメラが見つかりません。'
+          : 'カメラを開けませんでした。ほかのアプリのカメラを閉じて、もう一度試してください。');
+    } finally { starting = false; }
+  }
+  const visibility = () => { if (document.hidden) stop(); else start(); };
+  video.addEventListener('loadedmetadata', update);
+  video.addEventListener('resize', update);
+  window.addEventListener('resize', update);
+  document.addEventListener('visibilitychange', visibility);
+  cleanup = () => {
+    alive = false;
+    stop();
+    window.removeEventListener('resize', update);
+    document.removeEventListener('visibilitychange', visibility);
+  };
+  on('#back', () => homeScreen());
+  on('#help', () => guideScreen(() => cameraScreen(no, phase, retakeSeq)));
+  const levels = [['faint', 'うすく'], ['strong', 'こく'], ['hidden', 'なし']];
+  let level = 0;
+  on('#blend', (el) => {
+    level = (level + 1) % levels.length;
+    $('#ghost').className = levels[level][0];
+    el.textContent = `前の写真: ${levels[level][1]}`;
+  });
+  on('#shutter', async () => {
+    if (shutter.disabled) return;
+    shutter.disabled = true;
+    const orientation = target();
+    const canvas = cropFrame(video, orientation);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+    if (!alive) return;
+    if (!blob) { notice('撮れませんでした。もう一度試してください。'); update(); return; }
+    reviewScreen({ blob, orientation, width: canvas.width, height: canvas.height }, no, phase, retaking ? retakeSeq : null);
+  });
+  start();
+}
+
+/** 画面の枠（object-fit: cover の中央切り抜き）と同じ範囲を切り出す。 */
+function cropFrame(video, orientation) {
+  const ratio = orientation === 'portrait' ? 9 / 16 : 16 / 9;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sw = Math.min(vw, vh * ratio), sh = Math.min(vh, vw / ratio);
+  const scale = Math.min(1, LONG_SIDE / Math.max(sw, sh));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(sw * scale);
+  canvas.height = Math.round(sh * scale);
+  canvas.getContext('2d').drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+function reviewScreen(photo, no, phase, retakeSeq) {
+  const url = URL.createObjectURL(photo.blob);
+  show('viewer', `
+    <div class="bar"><span></span><h2>${PHASES[phase]}</h2><span></span></div>
+    <p class="hint">人・宛名・画面の中身は写っていない？</p>
+    <div class="stage"><img src="${url}" alt="今撮った写真"></div>
+    <div class="row">
+      <button id="retake">撮り直す</button>
+      <button class="primary" id="use">これを使う</button>
+    </div>`);
+  urls.push(url);
+  on('#retake', () => cameraScreen(no, phase, retakeSeq === null ? undefined : retakeSeq));
+  on('#use', async (button) => {
+    button.disabled = true;
+    const next = copyState();
+    let place = next.places.find((p) => p.no === no);
+    if (!place) {
+      place = { no: next.nextPlace++, nextSeq: 1, shots: [] };
+      next.places.push(place);
+    }
+    const old = place.shots.find((s) => s.seq === retakeSeq);
+    const shot = {
+      seq: old ? old.seq : place.nextSeq++, phase,
+      orientation: photo.orientation, width: photo.width, height: photo.height,
+    };
+    shot.key = `p${place.no}-s${shot.seq}`;
+    place.shots = place.shots.filter((s) => s.seq !== shot.seq).concat(shot);
+    try {
+      await commit(next, [[shot.key, await photo.blob.arrayBuffer()]]);
+    } catch (error) {
+      warn('save', error);
+      notice(storageMessage(error));
+      button.disabled = false;
+      return;
+    }
+    homeScreen();
+  });
+}
+
+// ---- 送る ----
+async function buildZip() {
+  const places = state.places.filter(complete);
+  const files = [];
+  const manifest = { format: 1, consentVersion: CONSENT_VERSION, setId: state.id, places: [] };
+  for (const [index, place] of places.entries()) {
+    const entry = { place: index + 1, photos: [] };
+    for (const [order, shot] of shotsOf(place).entries()) {
+      const file = `place${String(index + 1).padStart(2, '0')}_${String(order + 1).padStart(2, '0')}_${SLUG[shot.phase]}.jpg`;
+      const data = await read('photos', shot.key);
+      if (!data) throw new Error('missing photo');
+      files.push({ name: file, data: new Uint8Array(data) });
+      entry.photos.push({ file, phase: shot.phase, order: order + 1, orientation: shot.orientation, width: shot.width, height: shot.height });
+    }
+    manifest.places.push(entry);
+  }
+  files.unshift({ name: 'manifest.json', data: new TextEncoder().encode(JSON.stringify(manifest, null, 2)) });
+  return new File([makeZip(files)], `monodoke-photos-${state.id}.zip`, { type: 'application/zip' });
+}
+
+async function sendScreen() {
+  const places = state.places.filter(complete);
+  const skipped = state.places.length - places.length;
+  show('page', '<p>まとめています…</p>');
+  let file, grid = '', count = 0;
+  try {
+    for (const place of places) {
+      for (const shot of shotsOf(place)) {
+        grid += `<figure><img src="${await photoURL(shot.key)}" alt=""><figcaption>${PHASES[shot.phase]}</figcaption></figure>`;
+        count++;
+      }
+    }
+    file = await buildZip(); // 共有はタップの直後に呼ぶ必要があるため、先に作る
+  } catch (error) {
+    warn('zip', error);
+    await homeScreen();
+    notice('写真をまとめられませんでした。空き容量を確かめて、ページを開き直してください。');
+    return;
+  }
+  const canShare = !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] }));
+  show('page', `
+    <h1>送る前に確認</h1>
+    <p><b>人・宛名・画面の中身</b>が写っていないか、1枚ずつ見てください。写っていたら戻って消してください。</p>
+    ${skipped ? `<p class="small">「片付けた後」がない${skipped}か所は送りません。</p>` : ''}
+    <div class="grid">${grid}</div>
+    <p class="small">${count}枚 / ${(file.size / 1e6).toFixed(1)}MB ・ 番号 ${state.id}（削除を頼む時に使います）</p>
+    <p id="result" class="result" hidden></p>
+    <div class="actions">
+      ${canShare ? '<button class="primary" id="share">確認したので送る</button>' : ''}
+      <button class="${canShare ? '' : 'primary'}" id="download">${canShare ? 'ファイルを保存する' : '確認したので保存する'}</button>
+      <button class="quiet" id="back">もどる</button>
+    </div>`);
+  const result = (text) => { $('#result').textContent = text; $('#result').hidden = false; $('#result').scrollIntoView({ block: 'nearest' }); };
+  on('#back', () => homeScreen());
+  on('#share', async () => {
+    try {
+      await navigator.share({ files: [file] });
+      result('共有に渡しました。頼んだ人に届いたか確かめてね。');
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      warn('share', error);
+      result('共有できませんでした。「ファイルを保存する」で保存して、頼んだ人に送ってください。');
+    }
+  });
+  on('#download', () => {
+    const url = URL.createObjectURL(file);
+    urls.push(url);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = file.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    result(`まだ送られていません。保存した ${file.name} を、頼んだ人に送ってください。`);
+  });
+}
+
+// ---- 起動 ----
+(async () => {
+  try {
+    db = await openDB();
+    const saved = await read('meta', 'state');
+    if (saved) state = saved;
+    else {
+      const random = crypto.getRandomValues(new Uint8Array(4));
+      state.id = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
+      await commit(copyState());
+    }
+  } catch (error) {
+    warn('open', error);
+    show('page', '<h1>開けませんでした</h1>');
+    notice(storageMessage(error));
+    return;
+  }
+  if (state.consent === CONSENT_VERSION) homeScreen(); else consentScreen();
+})();
