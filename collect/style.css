@@ -62,6 +62,11 @@ button.danger { color: #b00020; border-color: #b00020; }
 .frame img.hidden { display: none; }
 .controls { display: grid; grid-template-columns: 1fr 76px 1fr; gap: 8px; align-items: center; justify-items: center; }
 .controls button { font-size: .85rem; }
+/* 合わせのヒントは専用の帯。出ていない時も高さを保ち、映像の大きさを変えない */
+.match { margin: 0 auto; min-height: 36px; padding: 4px 18px; border-radius: 999px; font-weight: 700; line-height: 28px; }
+.match[data-level="near"] { background: var(--sun); color: var(--ink); }
+.match[data-level="fit"] { background: #c9f2df; color: var(--ink); }
+.preview { display: block; max-width: 100%; max-height: 36vh; margin: 0 auto; border-radius: 8px; }
 #shutter { width: 72px; height: 72px; padding: 0; border: 6px solid #fff; background: var(--pop); }
 .viewer .row button { flex: 1; max-width: 240px; padding-inline: 8px; white-space: nowrap; }
 
@@ -76,6 +81,7 @@ button.danger { color: #b00020; border-color: #b00020; }
   .bar > span { display: none; }
   .hint { grid-row: 2; }
   #retry { grid-row: 3; align-self: start; }
+  .match { grid-row: 3; align-self: end; justify-self: center; }
   .controls { grid-row: 4; grid-template-columns: 1fr; }
   .controls span { display: none; }
   .viewer > .row { grid-row: 4; flex-direction: column; }

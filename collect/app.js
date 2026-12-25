@@ -12,9 +12,10 @@ const CONSENT_VERSION = UPLOAD_URL ? 5 : 4;
 const MAX_UPLOAD = 20_000_000; // Worker の MAX_BYTES と合わせる
 const LONG_SIDE = 1280; // 長辺の画素数
 const MASK_COLOR = '#171b3a'; // 隠した所の塗りつぶし（不透明の単色）
-const PHASES = { before: '片付け前', middle: '途中', after: '片付けた後' };
-const PHASE_ORDER = ['before', 'middle', 'after'];
-const SLUG = { before: 'before', middle: 'middle', after: 'after' };
+// again は、片付ける前に何も動かさず撮り直した1枚（変化なしの組）。
+const PHASES = { before: '片付け前', again: 'もう1枚', middle: '途中', after: '片付けた後' };
+const PHASE_ORDER = ['before', 'again', 'middle', 'after'];
+const SLUG = { before: 'before', again: 'again', middle: 'middle', after: 'after' };
 
 const app = document.getElementById('app');
 let db = null;
@@ -102,6 +103,8 @@ async function photoURL(key) {
 const shotsOf = (place) => [...place.shots].sort((a, b) =>
   PHASE_ORDER.indexOf(a.phase) - PHASE_ORDER.indexOf(b.phase) || a.seq - b.seq);
 const complete = (place) => ['before', 'after'].every((p) => place.shots.some((s) => s.phase === p));
+/** 途中や後の写真があれば、部屋はもう前と同じではない。 */
+const tidied = (place) => place.shots.some((s) => s.phase === 'middle' || s.phase === 'after');
 
 // ---- 画面の切り替え ----
 function show(name, html) {
@@ -218,6 +221,7 @@ async function homeScreen() {
         <div class="row">
           ${has('after') ? '' : `<button class="primary" data-add="after" data-place="${place.no}">片付けた後を撮る</button>
           <button data-add="middle" data-place="${place.no}">途中を撮る</button>`}
+          ${has('again') || tidied(place) ? '' : `<button data-add="again" data-place="${place.no}">片付ける前にもう1枚</button>`}
           <button class="quiet" data-remove="${place.no}">このセットを消す</button>
         </div></section>`);
     }
@@ -262,14 +266,19 @@ async function photoScreen(no, seq, from) {
     <div class="stage"><img src="${url}" alt="${PHASES[shot.phase]}の写真"></div>
     <div class="row">
       <button id="mask">隠す</button>
-      ${from === 'send' ? '' : `<button id="retake">撮り直す</button>
+      ${from === 'send' ? '' : `${shot.phase === 'again' && tidied(place) ? '' : '<button id="retake">撮り直す</button>'}
       <button class="danger" id="delete">消す</button>`}
     </div>`);
   on('#back', () => (from === 'send' ? sendScreen() : homeScreen()));
   on('#mask', () => maskScreen(no, seq, from));
   on('#retake', () => {
-    if (shot.phase === 'before' && place.shots.length > 1
-      && !confirm('前を撮り直すと、途中や後の写真と位置がずれることがあります。撮り直しますか？')) return;
+    if (shot.phase === 'before' && place.shots.length > 1) {
+      const notes = [
+        place.shots.some((s) => s.phase === 'again') ? '「もう1枚」の写真は消えます。' : '',
+        tidied(place) ? '途中や後の写真と位置がずれることがあります。' : '',
+      ].join('');
+      if (!confirm(`前を撮り直すと、${notes}撮り直しますか？`)) return;
+    }
     cameraScreen(no, shot.phase, seq);
   });
   on('#delete', async () => {
@@ -429,12 +438,57 @@ function guideScreen(back) {
   on('#back', () => homeScreen());
 }
 
+// ---- 同じ所をもう1枚 ----
+async function againScreen(no) {
+  const before = state.places.find((p) => p.no === no).shots.find((s) => s.phase === 'before');
+  let url = '';
+  try { url = await photoURL(before.key); } catch (error) { warn('again', error); }
+  show('page', `
+    <h1>同じ所をもう1枚</h1>
+    <p><b>何も動かさず</b>、一度カメラを別の所へ向けるか少し動いてから、同じ所に合わせてもう1枚撮ってください。</p>
+    <img class="preview" src="${url}" alt="今撮った片付け前の写真">
+    <p class="small">片付ける前に撮ります。とばしても大丈夫です（片付ける前なら、一覧からも撮れます）。</p>
+    <div class="actions">
+      <button class="primary" id="go">もう1枚撮る</button>
+      <button class="quiet" id="skip">とばす</button>
+    </div>`);
+  on('#go', () => cameraScreen(no, 'again'));
+  on('#skip', () => homeScreen());
+}
+
 // ---- 撮影 ----
+const MATCH_TEXT = { fit: '✓ ぴったり！', near: 'ちかい', '': '' };
+
+/** 前の写真に合わせるヒント。映像と前の写真をくらべて box に出す。撮影ボタンには影響しない。 */
+function watchMatch(video, ghost, orientation, box) {
+  const portrait = orientation === 'portrait';
+  const canvas = document.createElement('canvas');
+  const track = Align.tracker();
+  let reference = null;
+  const tick = () => {
+    if (document.hidden || !ghost.complete || !ghost.naturalWidth) return;
+    if (!video.videoWidth || video.readyState < 2 || box.dataset.off) return;
+    try {
+      reference = reference || Align.prepare(Align.gray(ghost, 0, 0, ghost.naturalWidth, ghost.naturalHeight, portrait, canvas));
+      const current = Align.gray(video, ...cropRect(video, orientation), portrait, canvas);
+      const level = track(Align.estimate(reference, current));
+      if (box.dataset.level === level) return;
+      box.dataset.level = level;
+      box.textContent = MATCH_TEXT[level];
+    } catch (error) {
+      warn('match', error);
+      clearInterval(timer); // ヒントなしで撮れる
+    }
+  };
+  const timer = setInterval(tick, 250);
+  return () => clearInterval(timer);
+}
+
 async function cameraScreen(no, phase, retakeSeq) {
   const place = no === null ? null : state.places.find((p) => p.no === no);
   const retaking = place && place.shots.find((s) => s.seq === retakeSeq);
   const before = place && place.shots.find((s) => s.phase === 'before');
-  // 後と途中は前の写真と同じ向きに固定する。
+  // もう1枚・途中・後は前の写真と同じ向きに固定する。
   const locked = before && phase !== 'before' ? before.orientation : null;
   let ghostURL = '';
   if (locked) {
@@ -447,6 +501,7 @@ async function cameraScreen(no, phase, retakeSeq) {
       <video id="video" playsinline muted autoplay></video>
       ${ghostURL ? `<img id="ghost" class="faint" src="${ghostURL}" alt="">` : ''}
     </div></div>
+    ${ghostURL ? '<p id="match" class="match" role="status" data-level=""></p>' : ''}
     <div class="controls">
       ${ghostURL ? '<button id="blend">下絵: うすく</button>' : '<span></span>'}
       <button id="shutter" aria-label="撮る" disabled></button>
@@ -464,15 +519,23 @@ async function cameraScreen(no, phase, retakeSeq) {
     const turned = locked && locked !== deviceOrientation();
     const ready = stream && video.videoWidth > 0 && !turned;
     shutter.disabled = !ready;
+    const match = $('#match');
+    if (match) {
+      match.dataset.off = ready ? '' : '1';
+      if (!ready) { match.dataset.level = ''; match.textContent = ''; }
+    }
     if (!stream) return;
     hint.textContent = turned ? `スマホを${locked === 'portrait' ? '縦' : '横'}にしてください（前の写真と同じ向き）`
-      : locked ? '下絵に輪郭を合わせて撮ってください' : '片付けたい所を全部入れてください';
+      : phase === 'again' ? '何も動かさず、下絵に合わせて撮ってください'
+        : locked ? '下絵に輪郭を合わせて撮ってください' : '片付けたい所を全部入れてください';
   };
   const fail = (text) => {
     hint.textContent = text;
     hint.classList.add('error');
     shutter.disabled = true;
     frame.classList.add('off');
+    const match = $('#match');
+    if (match) { match.dataset.off = '1'; match.dataset.level = ''; match.textContent = ''; }
     if (!$('#retry')) {
       const retry = document.createElement('button');
       retry.id = 'retry';
@@ -520,8 +583,10 @@ async function cameraScreen(no, phase, retakeSeq) {
   video.addEventListener('resize', update);
   window.addEventListener('resize', update);
   document.addEventListener('visibilitychange', visibility);
+  const unwatch = ghostURL ? watchMatch(video, $('#ghost'), locked, $('#match')) : null;
   cleanup = () => {
     alive = false;
+    if (unwatch) unwatch();
     stop();
     window.removeEventListener('resize', update);
     document.removeEventListener('visibilitychange', visibility);
@@ -548,16 +613,21 @@ async function cameraScreen(no, phase, retakeSeq) {
   start();
 }
 
-/** 画面の枠（object-fit: cover の中央切り抜き）と同じ範囲を切り出す。 */
-function cropFrame(video, orientation) {
+/** 画面の枠（object-fit: cover の中央切り抜き）と同じ範囲 [sx, sy, sw, sh]。 */
+function cropRect(video, orientation) {
   const ratio = orientation === 'portrait' ? 9 / 16 : 16 / 9;
   const vw = video.videoWidth, vh = video.videoHeight;
   const sw = Math.min(vw, vh * ratio), sh = Math.min(vh, vw / ratio);
+  return [(vw - sw) / 2, (vh - sh) / 2, sw, sh];
+}
+
+function cropFrame(video, orientation) {
+  const [sx, sy, sw, sh] = cropRect(video, orientation);
   const scale = Math.min(1, LONG_SIDE / Math.max(sw, sh));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(sw * scale);
   canvas.height = Math.round(sh * scale);
-  canvas.getContext('2d').drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, canvas.width, canvas.height);
+  canvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
 
@@ -588,15 +658,18 @@ function reviewScreen(photo, no, phase, retakeSeq) {
     };
     shot.key = `p${place.no}-s${shot.seq}`;
     place.shots = place.shots.filter((s) => s.seq !== shot.seq).concat(shot);
+    // 前を撮り直すと「もう1枚」は前と合わなくなるので、同じ保存で消す。
+    const stale = phase === 'before' ? place.shots.filter((s) => s.phase === 'again') : [];
+    place.shots = place.shots.filter((s) => !stale.includes(s));
     try {
-      await commit(next, [[shot.key, await photo.blob.arrayBuffer()]]);
+      await commit(next, [[shot.key, await photo.blob.arrayBuffer()]], stale.map((s) => s.key));
     } catch (error) {
       warn('save', error);
       notice(storageMessage(error));
       button.disabled = false;
       return;
     }
-    homeScreen();
+    if (phase === 'before' && !tidied(place)) againScreen(place.no); else homeScreen();
   });
 }
 
