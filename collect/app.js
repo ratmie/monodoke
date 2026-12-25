@@ -125,6 +125,15 @@ function consentScreen() {
       <li><b>そろえる・並べ直す</b>椅子、スリッパ</li>
       <li><b>洗い物をさげる</b>コップ、お皿</li>
     </ul>
+    <h2>とくに欲しい写真</h2>
+    <ul class="wanted">
+      <li>紙ごみ（丸めた紙、ティッシュ、レシート）</li>
+      <li>たたんでいない服や洗濯物</li>
+      <li>ケーブル、文房具</li>
+      <li>床に置いた物</li>
+    </ul>
+    <p>全部片付けなくても大丈夫です。少し片付けるだけでもOK。</p>
+    <p class="small">レシートや書類は、文字が読めない距離で。</p>
     <h2>OKの例</h2>
     <div class="examples pair">
       <figure>${scene('before')}<figcaption>片付ける前</figcaption></figure>
