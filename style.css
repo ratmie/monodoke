@@ -1,0 +1,23 @@
+@font-face{font-family:Reggae;src:url(img/ReggaeOne-Regular.ttf)}
+:root{--ink:#2a1248;--paper:#fff6e6;--mint:#7ce8c6;--purple:#9b5cf0;--coral:#ff6b6b;--yellow:#ffd84d}
+*{box-sizing:border-box;margin:0}
+body{background:var(--paper);color:var(--ink);font:16px/1.8 system-ui,-apple-system,"Hiragino Sans",sans-serif;text-align:center}
+img{max-width:100%;height:auto}
+section,header,footer{padding:48px 20px}
+.in{max-width:880px;margin:0 auto}
+h1 img{width:min(520px,90%)}
+h1+p,h2{font-family:Reggae,sans-serif;line-height:1.4}
+h1+p{font-size:clamp(24px,6vw,38px);margin:12px 0}
+h2{font-size:clamp(22px,5vw,30px);margin-bottom:24px}
+.badge{display:inline-block;background:var(--yellow);border:3px solid var(--ink);border-radius:99px;padding:4px 20px;font-weight:700;box-shadow:0 4px 0 var(--ink)}
+.hero{width:min(440px,100%);margin-top:24px}
+.dark{background:var(--ink);color:var(--paper)}
+.mint{background:var(--mint)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:20px}
+.card{background:#fff;color:var(--ink);border:3px solid var(--ink);border-radius:20px;padding:16px;box-shadow:0 6px 0 var(--ink)}
+.card img{height:220px;object-fit:contain}
+.card h3{font-family:Reggae,sans-serif}
+footer{font-size:13px}
+a{color:inherit}
+.doc{text-align:left;max-width:680px;margin:0 auto;padding:40px 20px}
+.doc h2{margin:28px 0 8px;font-size:20px}
