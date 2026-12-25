@@ -93,12 +93,51 @@ function on(selector, handler) {
   for (const el of app.querySelectorAll(selector)) el.addEventListener('click', () => handler(el));
 }
 
+// ---- 撮り方の例の絵（実際の部屋の写真は使わない） ----
+function scene(kind) {
+  const ink = '#171c3a';
+  const table = `<rect width="120" height="150" fill="#efe6d4"/><path d="M14 62H106L118 128H2Z" fill="#c99a6b" stroke="${ink}" stroke-width="2"/>`;
+  const book = (x, y, turn) => `<rect x="${x}" y="${y}" width="30" height="20" rx="2" fill="#4f7cff" stroke="${ink}" stroke-width="2" transform="rotate(${turn} ${x + 15} ${y + 10})"/>`;
+  const bottle = `<path d="M30 58h8v8l4 6v30H26V72l4-6z" fill="#bfe8ff" stroke="${ink}" stroke-width="2"/>`;
+  const tissue = `<path d="M62 100l10-8 12 4 3 11-11 7-13-4z" fill="#fff" stroke="${ink}" stroke-width="2"/>`;
+  const pen = `<path d="M40 116l34 6" stroke="#ff4f7b" stroke-width="5" stroke-linecap="round"/>`;
+  const mess = table + bottle + book(66, 68, 18) + tissue + pen;
+  const parts = {
+    before: mess,
+    after: table + book(78, 66, 0),
+    person: mess + `<circle cx="88" cy="40" r="17" fill="#f2c29b" stroke="${ink}" stroke-width="2"/><path d="M60 110c0-34 14-50 28-50s28 16 28 50z" fill="#3aa876" stroke="${ink}" stroke-width="2"/>`,
+    private: table + `<rect x="14" y="74" width="54" height="36" fill="#fff" stroke="${ink}" stroke-width="2"/><path d="M22 86h26M22 94h36M22 101h30" stroke="${ink}" stroke-width="3"/><rect x="76" y="66" width="30" height="52" rx="5" fill="${ink}"/><path d="M82 78h18M82 86h14M82 94h18M82 102h10" stroke="#fff" stroke-width="3"/>`,
+    dark: `<g opacity=".5">${mess}</g><g opacity=".35" transform="translate(7 4)">${mess}</g><rect width="120" height="150" fill="#000" opacity=".55"/>`,
+    moved: `<rect width="120" height="150" fill="#efe6d4"/><g transform="rotate(28 60 90) translate(-34 -30) scale(1.45)">${table}${book(78, 66, 0)}</g>`,
+  };
+  return `<svg viewBox="0 0 120 150" aria-hidden="true">${parts[kind]}</svg>`;
+}
+
 // ---- 同意 ----
 function consentScreen() {
   show('page', `
-    <h1>お部屋の写真を<br>集めています</h1>
-    <p>片付けで遊ぶアプリ「<a href="../" target="_blank" rel="noopener">モノドケ</a>」を作っています。片付ける前と後の写真を撮って、送ってください。</p>
-    <p class="small">ふだんのアプリは写真を外に送りません。このページは開発への協力用で、送ってもらった写真は学習に使います。</p>
+    <h1 class="ask">AI学習のために、<br>片付け前後の写真を<br>提供いただけませんか</h1>
+    <p>片付けで遊ぶアプリ「<a href="../" target="_blank" rel="noopener">モノドケ</a>」の開発に使います。</p>
+    <h2>たとえば、こんな片付け</h2>
+    <ul class="kinds">
+      <li><b>ゴミを捨てる</b>ティッシュ、ペットボトル</li>
+      <li><b>元の場所にしまう</b>本、文房具、リモコン</li>
+      <li><b>そろえる・並べ直す</b>椅子、スリッパ</li>
+      <li><b>洗い物をさげる</b>コップ、お皿</li>
+    </ul>
+    <h2>OKの例</h2>
+    <div class="examples pair">
+      <figure>${scene('before')}<figcaption>片付ける前</figcaption></figure>
+      <figure>${scene('after')}<figcaption>同じ位置から、後</figcaption></figure>
+    </div>
+    <h2>NGの例</h2>
+    <div class="examples four">
+      <figure>${scene('person')}<figcaption>人が写る</figcaption></figure>
+      <figure>${scene('private')}<figcaption>宛名や画面の中身</figcaption></figure>
+      <figure>${scene('dark')}<figcaption>暗い・ぶれる</figcaption></figure>
+      <figure>${scene('moved')}<figcaption>後で向きが変わる</figcaption></figure>
+    </div>
+    <h2>写真の扱い</h2>
     <ul class="terms">
       <li>写真は、このアプリが部屋の物を見分けるモデル（作り直しや別の方式も含む）の<b>学習と評価</b>に使います。</li>
       <li>学習したモデルは、<b>製品（商用を含む）</b>に使います。</li>

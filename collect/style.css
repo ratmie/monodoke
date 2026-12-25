@@ -78,3 +78,16 @@ button.danger { color: #b00020; border-color: #b00020; }
   .viewer > .row { grid-row: 4; flex-direction: column; }
   .viewer .row button { max-width: none; }
 }
+
+/* 最初の画面の例 */
+h1.ask { font-size: 1.45rem; line-height: 1.45; }
+h2 { font-size: 1rem; margin: 22px 0 8px; }
+.kinds { list-style: none; margin: 0; padding: 0; }
+.kinds li { margin-bottom: 6px; }
+.kinds b { display: inline-block; min-width: 10em; }
+.examples { display: grid; gap: 8px; }
+.examples.pair { grid-template-columns: 1fr 1fr; }
+.examples.four { grid-template-columns: repeat(4, 1fr); }
+.examples figure { margin: 0; text-align: center; font-size: .75rem; line-height: 1.35; }
+.examples svg { display: block; width: 100%; height: auto; border-radius: 8px; margin-bottom: 4px; border: 3px solid #2e9e5b; box-sizing: border-box; }
+.examples.four svg { border-color: #d9363e; }
